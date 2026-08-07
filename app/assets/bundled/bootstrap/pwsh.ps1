@@ -489,6 +489,7 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
                     git_branch = ''
                     virtual_env = ''
                     conda_env = ''
+                    aws_profile = ''
                     session_id = $global:_warpSessionId
                     is_after_in_band_command = $true
                 }
@@ -500,6 +501,7 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
             $virtualEnv = ''
             $condaEnv = ''
             $kubeConfig = ''
+            $awsProfile = ''
             $gitHead = ''
             $gitBranch = ''
             $nodeVersion = ''
@@ -517,6 +519,16 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
                 }
                 if (Test-Path env:KUBECONFIG) {
                     $kubeConfig = $env:KUBECONFIG
+                }
+
+                # The AWS profile this shell has selected. AWS_PROFILE is the variable the
+                # SDKs and CLI read; AWS_DEFAULT_PROFILE is the AWS CLI's legacy spelling,
+                # honored for backwards compatibility. An unset or empty variable is falsy,
+                # so this also skips variables inherited as empty.
+                if ($env:AWS_PROFILE) {
+                    $awsProfile = $env:AWS_PROFILE
+                } elseif ($env:AWS_DEFAULT_PROFILE) {
+                    $awsProfile = $env:AWS_DEFAULT_PROFILE
                 }
 
                 # Compute the Node.js version only when the Node.js Version chip is enabled
@@ -614,6 +626,7 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
                     node_version = $nodeVersion
                     session_id = $global:_warpSessionId
                     kube_config = $kubeConfig
+                    aws_profile = $awsProfile
                 }
             }
             Warp-Send-JsonMessage $precmdMsg

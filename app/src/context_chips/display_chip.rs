@@ -52,6 +52,7 @@ use crate::terminal::input::{MenuPositioning, MenuPositioningProvider};
 use crate::terminal::model::session::SessionType;
 use crate::terminal::model_events::ModelEventDispatcher;
 use crate::terminal::view::ambient_agent::AmbientAgentViewModel;
+use crate::themes::theme::PromptColors;
 use crate::ui_components::blended_colors;
 use crate::ui_components::icons::Icon;
 use crate::util::bindings::keybinding_name_to_display_string;
@@ -641,6 +642,10 @@ pub enum DisplayChipKind {
         menu_open: bool,
         menu: ViewHandle<DisplayChipMenu>,
     },
+    AwsProfile {
+        menu_open: bool,
+        menu: ViewHandle<DisplayChipMenu>,
+    },
     GithubPullRequest,
     GitDiffStats {
         line_changes_info: Option<GitLineChanges>,
@@ -653,7 +658,8 @@ impl DisplayChipKind {
             DisplayChipKind::WorkingDirectory { menu_open, .. } => *menu_open,
             DisplayChipKind::NodeVersion { popup_open, .. } => *popup_open,
             DisplayChipKind::GitBranch { menu_open, .. }
-            | DisplayChipKind::GitBranchStatus { menu_open, .. } => *menu_open,
+            | DisplayChipKind::GitBranchStatus { menu_open, .. }
+            | DisplayChipKind::AwsProfile { menu_open, .. } => *menu_open,
             DisplayChipKind::GithubPullRequest
             | DisplayChipKind::GitDiffStats { .. }
             | DisplayChipKind::Text
@@ -795,6 +801,28 @@ impl GenericMenuItem for CreateGitBranch {
     }
 }
 
+/// A selectable entry in the AWS Profile chip's picker, holding one profile name.
+#[derive(Debug, Clone)]
+pub(crate) struct AwsProfile(String);
+
+impl GenericMenuItem for AwsProfile {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn name(&self) -> String {
+        self.0.clone()
+    }
+
+    fn icon(&self, _app: &AppContext) -> Option<Icon> {
+        Some(Icon::Cloud)
+    }
+
+    fn action_data(&self) -> String {
+        self.0.clone()
+    }
+}
+
 impl DisplayChip {
     /// Convert MenuPositioning to appropriate anchor pair for overlay positioning
     fn positioning_to_anchors(positioning: MenuPositioning) -> (ParentAnchor, ChildAnchor) {
@@ -879,6 +907,63 @@ impl DisplayChip {
         menu_view
     }
 
+    /// Builds the AWS profile picker: the chip's on-click values (one profile name per line
+    /// of the profile-list command's output) become menu items, and selecting one emits the
+    /// shell-appropriate command to switch to it.
+    ///
+    /// The currently-active profile is omitted, so the picker only offers profiles the user
+    /// can switch *to* — selecting the active one would re-run the export with no observable
+    /// effect and read as a broken no-op.
+    fn aws_profile_menu(
+        chip_result: &ChipResult,
+        ctx: &mut ViewContext<Self>,
+    ) -> ViewHandle<DisplayChipMenu> {
+        let active_profile = chip_result
+            .value
+            .as_ref()
+            .and_then(|value| value.as_text())
+            .map(str::trim);
+        let profile_items: Vec<AwsProfile> = chip_result
+            .on_click_values
+            .iter()
+            .map(|name| name.trim())
+            .filter(|name| !name.is_empty())
+            .filter(|name| active_profile != Some(*name))
+            .map(|name| AwsProfile(name.to_string()))
+            .collect();
+
+        let menu_view = ctx.add_typed_action_view(move |ctx| {
+            DisplayChipMenu::new(profile_items, None, ChipMenuType::AwsProfiles, ctx)
+        });
+        ctx.subscribe_to_view(&menu_view, |me, _, event, ctx| match event {
+            PromptDisplayMenuEvent::MenuAction(generic_event) => {
+                let Some(profile) = generic_event
+                    .action_item
+                    .as_any()
+                    .downcast_ref::<AwsProfile>()
+                else {
+                    log::warn!("MenuAction event should contain an AwsProfile action item");
+                    return;
+                };
+
+                ctx.emit(PromptDisplayChipEvent::TryExecuteCommand(
+                    PromptChipShellCommand::SetAwsProfile {
+                        profile_name: profile.name(),
+                    },
+                ));
+                me.close_aws_profile_menu(ctx);
+                ctx.notify();
+            }
+            PromptDisplayMenuEvent::CloseMenu => {
+                me.close_aws_profile_menu(ctx);
+                ctx.emit(PromptDisplayChipEvent::ToggleMenu { open: false });
+                ctx.notify();
+            }
+        });
+
+        menu_view
+    }
+
     fn new_internal(
         chip_result: ChipResult,
         next_chip_kind: Option<ContextChipKind>,
@@ -935,6 +1020,10 @@ impl DisplayChip {
                     .cloned(),
                 menu_open: false,
                 menu: Self::git_branch_menu(&chip_result.on_click_values, ctx),
+            },
+            ContextChipKind::AwsProfile => DisplayChipKind::AwsProfile {
+                menu_open: false,
+                menu: Self::aws_profile_menu(&chip_result, ctx),
             },
             ContextChipKind::GithubPullRequest => DisplayChipKind::GithubPullRequest,
             ContextChipKind::WorkingDirectory => {
@@ -1226,6 +1315,15 @@ impl DisplayChip {
         }
     }
 
+    pub fn close_aws_profile_menu(&mut self, ctx: &mut ViewContext<Self>) {
+        if let DisplayChipKind::AwsProfile { menu_open, menu } = &mut self.display_chip_kind {
+            *menu_open = false;
+            menu.update(ctx, |menu, _| {
+                menu.reset_selected_index();
+            });
+        }
+    }
+
     pub fn close_working_directory_menu(&mut self, ctx: &mut ViewContext<Self>) {
         if let DisplayChipKind::WorkingDirectory {
             menu_open, menu, ..
@@ -1251,6 +1349,7 @@ impl DisplayChip {
                 }
             }
             DisplayChipKind::GitBranch { menu_open, menu }
+            | DisplayChipKind::AwsProfile { menu_open, menu }
             | DisplayChipKind::GitBranchStatus {
                 menu_open, menu, ..
             } => {
@@ -1417,6 +1516,79 @@ impl DisplayChip {
             hover
                 .on_click(|ctx, _app, _position| {
                     ctx.dispatch_typed_action(DisplayChipAction::OpenBranchSelector);
+                })
+                .with_cursor(Cursor::PointingHand)
+                .finish()
+        };
+
+        let mut stack = Stack::new().with_child(hover);
+
+        if menu_open {
+            let positioning = self.menu_positioning_provider.menu_position(app);
+            let (parent_anchor, child_anchor) = Self::positioning_to_anchors(positioning);
+            let offset = match positioning {
+                MenuPositioning::BelowInputBox => vec2f(0., 4.),
+                MenuPositioning::AboveInputBox => vec2f(0., -4.),
+            };
+            stack.add_positioned_overlay_child(
+                ChildView::new(menu).finish(),
+                OffsetPositioning::offset_from_parent(
+                    offset,
+                    ParentOffsetBounds::WindowByPosition,
+                    parent_anchor,
+                    child_anchor,
+                ),
+            );
+        }
+
+        stack.finish()
+    }
+
+    fn aws_profile_chip(
+        &self,
+        menu_open: bool,
+        menu: &ViewHandle<DisplayChipMenu>,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let font_color = if self.is_in_agent_view {
+            agent_view_chip_color(appearance)
+        } else {
+            PromptColors::from(appearance.theme().clone()).input_prompt_aws
+        };
+
+        let is_interactive =
+            !self.is_shared_session_viewer && !self.is_cli_agent_session_active(app);
+        let is_in_agent_view = self.is_in_agent_view;
+        let chip_text = self.text.clone();
+        let hover = Hoverable::new(self.mouse_state.clone(), move |state| {
+            let hovered = state.is_hovered() && is_interactive;
+            let mut config =
+                UdiChipConfig::new_with_icon(Icon::Cloud, font_color, chip_text.clone())
+                    .with_hovered(hovered);
+            if is_in_agent_view {
+                config = config.for_agent_view();
+            }
+            let chip_element = render_udi_chip(config, appearance);
+
+            let mut stack = Stack::new().with_child(chip_element);
+            if state.is_hovered() && is_interactive && !menu_open {
+                let tool_tip = appearance
+                    .ui_builder()
+                    .tool_tip("Switch AWS profile".to_string())
+                    .build()
+                    .finish();
+                stack.add_positioned_overlay_child(tool_tip, udi_tooltip_positioning());
+            }
+            stack.finish()
+        });
+
+        let hover = if !is_interactive {
+            hover.finish()
+        } else {
+            hover
+                .on_click(|ctx, _app, _position| {
+                    ctx.dispatch_typed_action(DisplayChipAction::ToggleMenu);
                 })
                 .with_cursor(Cursor::PointingHand)
                 .finish()
@@ -2040,6 +2212,9 @@ impl DisplayChip {
                 menu_open,
                 menu,
             } => Some(self.git_branch_status_chip(tracking_status, *menu_open, menu, app)),
+            DisplayChipKind::AwsProfile { menu_open, menu } => {
+                Some(self.aws_profile_chip(*menu_open, menu, app))
+            }
             DisplayChipKind::GithubPullRequest => Some(self.github_pull_request_chip(app)),
             DisplayChipKind::GitDiffStats { line_changes_info } => {
                 self.git_diff_stats_chip(line_changes_info, app)
@@ -2104,6 +2279,17 @@ pub enum PromptChipShellCommand {
         version: String,
     },
     NvmInstallLatestNode,
+    /// Select an AWS profile by setting `AWS_PROFILE` in the user's interactive shell.
+    ///
+    /// This changes profile *selection* only. Static credentials already exported into the
+    /// environment (`AWS_ACCESS_KEY_ID` and friends) take precedence over profile resolution
+    /// in the AWS SDKs, so in a shell that has them this will not change which credentials
+    /// are used. The command deliberately leaves them alone: they are the user's environment
+    /// to manage, and clearing them as a side effect of a chip click would be surprising and
+    /// unrecoverable.
+    SetAwsProfile {
+        profile_name: String,
+    },
     Echo {
         /// The message to echo.
         ///
@@ -2137,6 +2323,7 @@ impl TypedActionView for DisplayChip {
         match action {
             DisplayChipAction::CloseMenu => match &mut self.display_chip_kind {
                 DisplayChipKind::GitBranch { menu_open, menu }
+                | DisplayChipKind::AwsProfile { menu_open, menu }
                 | DisplayChipKind::GitBranchStatus {
                     menu_open, menu, ..
                 } => {
@@ -2170,14 +2357,15 @@ impl TypedActionView for DisplayChip {
             },
             DisplayChipAction::ToggleMenu => {
                 // All ToggleMenu consumers (WorkingDirectory, GitBranch,
-                // GitBranchStatus, NodeVersion) route through shell commands
-                // (cd, git checkout, nvm use) that don't work in CLI agent
-                // context, so we suppress all of them.
+                // GitBranchStatus, AwsProfile, NodeVersion) route through shell
+                // commands (cd, git checkout, export AWS_PROFILE, nvm use) that
+                // don't work in CLI agent context, so we suppress all of them.
                 if self.is_cli_agent_session_active(ctx) {
                     return;
                 }
                 match &mut self.display_chip_kind {
                     DisplayChipKind::GitBranch { menu, menu_open }
+                    | DisplayChipKind::AwsProfile { menu, menu_open }
                     | DisplayChipKind::GitBranchStatus {
                         menu, menu_open, ..
                     } => {

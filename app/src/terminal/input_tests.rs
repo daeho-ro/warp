@@ -192,6 +192,51 @@ fn renders_echo_prompt_chip_command_as_single_shell_argument() {
 }
 
 #[test]
+fn renders_set_aws_profile_prompt_chip_command_per_shell() {
+    let command = PromptChipShellCommand::SetAwsProfile {
+        profile_name: "prod".to_string(),
+    };
+
+    for shell in [ShellType::Bash, ShellType::Zsh] {
+        assert_eq!(
+            render_prompt_chip_shell_command(&command, shell),
+            "export AWS_PROFILE='prod'"
+        );
+    }
+    // Fish has no `export`; `set -gx` is its global-and-exported assignment.
+    assert_eq!(
+        render_prompt_chip_shell_command(&command, ShellType::Fish),
+        "set -gx AWS_PROFILE 'prod'"
+    );
+    assert_eq!(
+        render_prompt_chip_shell_command(&command, ShellType::PowerShell),
+        "$env:AWS_PROFILE = 'prod'"
+    );
+}
+
+#[test]
+fn renders_set_aws_profile_prompt_chip_command_as_single_shell_argument() {
+    // Profile names come from the user's AWS config, so metacharacters must stay inside the
+    // quoted context rather than becoming shell syntax.
+    let command = PromptChipShellCommand::SetAwsProfile {
+        profile_name: "prod;rm -rf ~ 'x'".to_string(),
+    };
+
+    assert_eq!(
+        render_prompt_chip_shell_command(&command, ShellType::Bash),
+        r#"export AWS_PROFILE='prod;rm -rf ~ '"'"'x'"'"''"#
+    );
+    assert_eq!(
+        render_prompt_chip_shell_command(&command, ShellType::Fish),
+        r"set -gx AWS_PROFILE 'prod;rm -rf ~ \'x\''"
+    );
+    assert_eq!(
+        render_prompt_chip_shell_command(&command, ShellType::PowerShell),
+        "$env:AWS_PROFILE = 'prod;rm -rf ~ ''x'''"
+    );
+}
+
+#[test]
 fn renders_fixed_prompt_chip_command_without_interpolation() {
     assert_eq!(
         render_prompt_chip_shell_command(

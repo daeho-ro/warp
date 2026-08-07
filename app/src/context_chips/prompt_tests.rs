@@ -67,6 +67,86 @@ fn test_prompt_config_after_nomalization() {
 }
 
 #[test]
+// A chip added to `default_prompt` only reaches users on the default prompt. Anyone who has
+// saved a custom chip selection keeps exactly what they saved, so the AWS profile chip has to
+// be migrated into existing custom configs or it silently never appears for them.
+fn test_prompt_config_adds_aws_profile_for_config_saved_before_the_chip_existed() {
+    let config = PromptConfiguration::from_chips(
+        [
+            ContextChipKind::WorkingDirectory,
+            ContextChipKind::KubernetesContext,
+            ContextChipKind::ShellGitBranch,
+        ],
+        false,
+        WarpPromptSeparator::None,
+    );
+    let mut serialized = serde_json::to_value(config).expect("serialize prompt config");
+
+    let Value::Object(ref mut map) = serialized else {
+        panic!("expected object");
+    };
+    map.remove("did_add_aws_profile_chip");
+
+    let legacy_config: PromptConfiguration =
+        serde_json::from_value(serialized).expect("deserialize legacy config");
+    let normalized = legacy_config.normalize_custom_prompt_config();
+
+    // Placed next to the Kubernetes chip so migrated prompts match the default ordering.
+    assert_eq!(
+        normalized.chip_kinds(),
+        vec![
+            ContextChipKind::WorkingDirectory,
+            ContextChipKind::KubernetesContext,
+            ContextChipKind::AwsProfile,
+            ContextChipKind::ShellGitBranch,
+        ]
+    );
+}
+
+#[test]
+// Without a Kubernetes chip to anchor to, the AWS chip goes at the end rather than being
+// dropped.
+fn test_prompt_config_appends_aws_profile_when_no_kubernetes_chip() {
+    let config = PromptConfiguration::from_chips(
+        [ContextChipKind::WorkingDirectory],
+        false,
+        WarpPromptSeparator::None,
+    );
+    let mut serialized = serde_json::to_value(config).expect("serialize prompt config");
+
+    let Value::Object(ref mut map) = serialized else {
+        panic!("expected object");
+    };
+    map.remove("did_add_aws_profile_chip");
+
+    let legacy_config: PromptConfiguration =
+        serde_json::from_value(serialized).expect("deserialize legacy config");
+
+    assert_eq!(
+        legacy_config.normalize_custom_prompt_config().chip_kinds(),
+        vec![
+            ContextChipKind::WorkingDirectory,
+            ContextChipKind::AwsProfile,
+        ]
+    );
+}
+
+#[test]
+// Once the chip has been offered, removing it and saving must stick.
+fn test_prompt_config_does_not_re_add_removed_aws_profile_chip() {
+    let config = PromptConfiguration::from_chips(
+        [ContextChipKind::WorkingDirectory],
+        false,
+        WarpPromptSeparator::None,
+    );
+
+    assert_eq!(
+        config.normalize_custom_prompt_config().chip_kinds(),
+        vec![ContextChipKind::WorkingDirectory]
+    );
+}
+
+#[test]
 fn test_prompt_settings() {
     App::test((), |mut app| async move {
         initialize_app(&mut app);

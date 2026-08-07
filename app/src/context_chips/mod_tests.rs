@@ -8,12 +8,15 @@
 //! themes, making labels hard to read. We assert against the *composited* color
 //! (label blended over the chip surface) — what the user actually sees.
 
+use std::collections::HashMap;
+
+use smol_str::SmolStr;
 use warp_core::ui::color::blend::Blend;
 use warp_core::ui::color::contrast::{MinimumAllowedContrast, high_enough_contrast};
 use warp_core::ui::theme::{Details, Fill, WarpTheme, mock_terminal_colors};
 use warpui::color::ColorU;
 
-use super::readable_chip_label_color;
+use super::{ContextChipKind, readable_chip_label_color};
 
 /// Builds a solid-background/foreground theme (colors as `0xRRGGBBAA`). The
 /// terminal palette does not affect text/surface contrast, so a mock is fine.
@@ -91,5 +94,66 @@ fn chip_label_color_preserves_muted_color_where_already_legible() {
         readable_chip_label_color(&theme, background),
         muted,
         "dark-theme chips should keep their muted (unchanged) color"
+    );
+}
+
+/// Builds an alias table, e.g. `[("a", "aws")]`.
+fn aliases(entries: [(&str, &str); 1]) -> HashMap<SmolStr, String> {
+    entries
+        .into_iter()
+        .map(|(name, expansion)| (SmolStr::new(name), expansion.to_string()))
+        .collect()
+}
+
+#[test]
+fn aws_profile_chip_renders_only_for_aws_commands() {
+    let no_aliases = HashMap::new();
+    for command in [
+        "aws",
+        "aws s3 ls",
+        "awslocal s3 ls",
+        "sam build",
+        "eksctl get cluster",
+        "copilot svc deploy",
+    ] {
+        assert!(
+            ContextChipKind::AwsProfile.should_render(command, &no_aliases),
+            "expected the AWS chip to render for {command:?}"
+        );
+    }
+
+    for command in [
+        "",
+        "ls",
+        "awscli",
+        "sam-cli build",
+        // Cloud-agnostic tools are deliberately excluded: showing an AWS profile to someone
+        // running `terraform plan` against GCP or Azure would be misleading.
+        "terraform plan",
+        "tofu apply",
+        "cdk deploy",
+        "serverless deploy",
+        "pulumi up",
+        // Third-party credential helpers are excluded too. `aws-vault exec` replaces the
+        // environment the chip reads, so the profile it would display is not the one the
+        // wrapped command runs under.
+        "aws-vault exec prod -- aws s3 ls",
+    ] {
+        assert!(
+            !ContextChipKind::AwsProfile.should_render(command, &no_aliases),
+            "expected the AWS chip to stay hidden for {command:?}"
+        );
+    }
+}
+
+#[test]
+fn aws_profile_chip_renders_for_aliased_aws_commands() {
+    assert!(
+        ContextChipKind::AwsProfile.should_render("a s3 ls", &aliases([("a", "aws")])),
+        "an alias expanding to an AWS command should render the chip"
+    );
+    assert!(
+        !ContextChipKind::AwsProfile.should_render("a status", &aliases([("a", "git")])),
+        "an alias expanding to an unrelated command should not render the chip"
     );
 }

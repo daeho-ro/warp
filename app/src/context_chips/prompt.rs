@@ -94,6 +94,9 @@ pub struct PromptConfiguration {
     #[serde(default)]
     #[schemars(description = "Whether git diff stats have been separated into their own chip.")]
     did_separate_git_diff_stats: bool,
+    #[serde(default)]
+    #[schemars(description = "Whether the AWS profile chip has been offered to this prompt.")]
+    did_add_aws_profile_chip: bool,
 
     #[schemars(description = "Whether the prompt is displayed on the same line as the input.")]
     same_line_prompt_enabled: bool,
@@ -339,6 +342,7 @@ impl PromptConfiguration {
             ContextChipKind::ShellGitBranch,
             ContextChipKind::GitDiffStats,
             ContextChipKind::KubernetesContext,
+            ContextChipKind::AwsProfile,
         ];
         if FeatureFlag::GithubPrPromptChip.is_enabled() && !suppress_pr_chip {
             chips.push(ContextChipKind::GithubPullRequest);
@@ -358,6 +362,7 @@ impl PromptConfiguration {
                 .map(|chip| PromptChip::new(chip, Default::default()))
                 .collect(),
             did_separate_git_diff_stats: true,
+            did_add_aws_profile_chip: true,
             same_line_prompt_enabled,
             separator,
         }
@@ -377,7 +382,35 @@ impl PromptConfiguration {
     ///
     /// This is gated by `did_separate_git_diff_stats` so we do not re-insert `GitDiffStats` after a
     /// user intentionally removes it and saves their custom prompt.
+    ///
+    /// `AwsProfile` is added the same way. Chips added to [`Self::default_prompt`] only reach
+    /// users on the default prompt; anyone who has ever saved a custom chip selection keeps
+    /// exactly the chips they saved, so without this migration the AWS chip would silently
+    /// never appear for them. It is gated by `did_add_aws_profile_chip` so the chip is offered
+    /// once and stays removed if the user takes it out and saves.
     fn normalize_custom_prompt_config(mut self) -> Self {
+        if !self.did_add_aws_profile_chip {
+            let already_has_aws_profile = self
+                .chips
+                .iter()
+                .any(|chip| chip.chip == ContextChipKind::AwsProfile);
+            if !already_has_aws_profile {
+                // Place it next to the Kubernetes chip, the other command-gated
+                // cloud-context chip, so the default and migrated orderings agree.
+                let insert_at = self
+                    .chips
+                    .iter()
+                    .position(|chip| chip.chip == ContextChipKind::KubernetesContext)
+                    .map(|index| index + 1)
+                    .unwrap_or(self.chips.len());
+                self.chips.insert(
+                    insert_at,
+                    PromptChip::new(ContextChipKind::AwsProfile, Default::default()),
+                );
+            }
+            self.did_add_aws_profile_chip = true;
+        }
+
         if !self.did_separate_git_diff_stats {
             let already_has_git_diff_stats = self
                 .chips

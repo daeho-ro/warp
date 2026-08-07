@@ -475,6 +475,7 @@ if [ -z "$WARP_BOOTSTRAPPED" ]; then
             \"virtual_env\": \"\",
             \"conda_env\": \"\",
             \"node_version\": \"\",
+            \"aws_profile\": \"\",
             \"session_id\": $WARP_SESSION_ID,
             \"is_after_in_band_command\": true
             }}"
@@ -563,6 +564,8 @@ if [ -z "$WARP_BOOTSTRAPPED" ]; then
         local escaped_node_version=""
         local escaped_git_head=""
         local escaped_git_branch=""
+        local escaped_aws_profile=""
+        local aws_profile=""
         local git_head=""
         local git_branch=""
 
@@ -577,6 +580,14 @@ if [ -z "$WARP_BOOTSTRAPPED" ]; then
 
           if [[ -n "$CONDA_DEFAULT_ENV" ]] && [ "$WARP_IN_MSYS2" = false ]; then
               escaped_conda_env=$(warp_escape_json "$CONDA_DEFAULT_ENV")
+          fi
+
+          # The AWS profile this shell has selected. AWS_PROFILE is the variable the SDKs
+          # and CLI read; AWS_DEFAULT_PROFILE is the AWS CLI's legacy spelling, honored for
+          # backwards compatibility.
+          aws_profile="${AWS_PROFILE:-${AWS_DEFAULT_PROFILE:-}}"
+          if [[ -n "$aws_profile" ]] && [ "$WARP_IN_MSYS2" = false ]; then
+              escaped_aws_profile=$(warp_escape_json "$aws_profile")
           fi
 
           # Get the Node.js version, but only when the Node.js Version chip is enabled.
@@ -684,6 +695,7 @@ if [ -z "$WARP_BOOTSTRAPPED" ]; then
           warp_send_hook_kv_pair "virtual_env" "$VIRTUAL_ENV"
           warp_send_hook_kv_pair "conda_env" "$CONDA_DEFAULT_ENV"
           warp_send_hook_kv_pair "node_version" "$node_version"
+          warp_send_hook_kv_pair "aws_profile" "$aws_profile"
           warp_send_hook_kv_pair "session_id" "$WARP_SESSION_ID"
           warp_send_hook_via_kv_pairs_end
         else
@@ -699,6 +711,7 @@ if [ -z "$WARP_BOOTSTRAPPED" ]; then
           \"virtual_env\": \"$escaped_virtual_env\",
           \"conda_env\": \"$escaped_conda_env\",
           \"node_version\": \"$escaped_node_version\",
+          \"aws_profile\": \"$escaped_aws_profile\",
           \"session_id\": $WARP_SESSION_ID
           }}"
           warp_send_json_message "$escaped_json"

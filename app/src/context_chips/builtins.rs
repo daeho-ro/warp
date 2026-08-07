@@ -253,6 +253,114 @@ pub fn kubernetes_current_context() -> ShellCommandGenerator {
     )
 }
 
+/// Generator function that shows a label for the AWS credentials the shell is using.
+///
+/// The value is sourced from the shell's precmd-reported environment rather than from a
+/// shell command, so it tracks `export AWS_PROFILE=...` in the user's interactive shell
+/// without spawning a process on every prompt. See the `aws_profile` field on
+/// `PromptMetadata` for how the shell resolves it. Falls back to `default`, which is the
+/// profile the AWS SDKs use when no profile-selection variable is set.
+pub fn aws_profile(ctx: &GeneratorContext) -> Option<ChipValue> {
+    let profile = ctx
+        .current_environment
+        .aws_profile()
+        .cloned()
+        .unwrap_or_else(|| "default".to_string());
+    Some(ChipValue::Text(profile))
+}
+
+/// Generator function that lists every AWS profile declared in `~/.aws/config` and
+/// `~/.aws/credentials`. Used to populate the AWS Profile chip's picker menu.
+///
+/// The two files use different section conventions, so they are parsed separately: in
+/// `config` only `[profile X]` and `[default]` name profiles (`[sso-session X]` and
+/// `[services X]` are configuration blocks), while in `credentials` every `[X]` is a
+/// profile. Results are whitespace-trimmed, `\r`-stripped (config files authored on
+/// Windows) and de-duplicated, preserving first-seen order.
+///
+/// Both file paths come from the environment, so they are passed to `sed` via stdin
+/// redirection rather than as operands. `sed 'script' -- "$path"` is *not* a portable way
+/// to guard against a path starting with `-`: BSD `sed` (macOS) stops option parsing at
+/// the positional script, so it treats the `--` as a file operand and exits non-zero with
+/// `sed: --: No such file or directory`. Redirection has no such ambiguity on either
+/// BSD or GNU `sed`.
+///
+/// Each command must stay on a single line: in-band generator commands are written to the
+/// pty as one single-quoted argument to `warp_run_generator_command`, so an embedded
+/// newline would be delivered to the shell as a keypress mid-command.
+pub fn aws_profiles_list() -> ShellCommandGenerator {
+    const CONFIG_SED: &str = concat!(
+        r"-e 's/^[[:space:]]*\[profile[[:space:]][[:space:]]*\(.*\)\][[:space:]]*$/\1/p' ",
+        r"-e 's/^[[:space:]]*\[[[:space:]]*\(default\)[[:space:]]*\][[:space:]]*$/\1/p'",
+    );
+    const CREDENTIALS_SED: &str = r"-e 's/^[[:space:]]*\[\([^]]*\)\][[:space:]]*$/\1/p'";
+    // Trims surrounding whitespace (including a trailing `\r`), drops blank lines, and
+    // de-duplicates while preserving order.
+    const NORMALIZE_AWK: &str = r#"awk '{ gsub(/^[ \t\r]+|[ \t\r]+$/, "") } NF && !seen[$0]++'"#;
+
+    // The paths are inlined rather than assigned to helper variables so the command leaves
+    // no variables behind in the user's interactive shell.
+    const SH_CONFIG_PATH: &str = r#""${AWS_CONFIG_FILE:-$HOME/.aws/config}""#;
+    const SH_CREDENTIALS_PATH: &str = r#""${AWS_SHARED_CREDENTIALS_FILE:-$HOME/.aws/credentials}""#;
+    let sh_command = format!(
+        concat!(
+            "{{ if [ -f {cfg} ]; then sed -n {config_sed} < {cfg}; fi; ",
+            "if [ -f {crd} ]; then sed -n {credentials_sed} < {crd}; fi; }} | {normalize}",
+        ),
+        cfg = SH_CONFIG_PATH,
+        crd = SH_CREDENTIALS_PATH,
+        config_sed = CONFIG_SED,
+        credentials_sed = CREDENTIALS_SED,
+        normalize = NORMALIZE_AWK,
+    );
+
+    // Fish has neither POSIX `${VAR:-fallback}` expansion nor `[ ... ]`, so the paths are
+    // resolved up front with fish's own syntax, using block-local variables. `begin ... end`
+    // groups the two readers so the pipe applies to their combined output.
+    let fish_command = format!(
+        concat!(
+            r#"set -l _warp_aws_cfg $AWS_CONFIG_FILE; test -n "$_warp_aws_cfg"; or set _warp_aws_cfg "$HOME/.aws/config"; "#,
+            r#"set -l _warp_aws_crd $AWS_SHARED_CREDENTIALS_FILE; test -n "$_warp_aws_crd"; or set _warp_aws_crd "$HOME/.aws/credentials"; "#,
+            r#"begin; if test -f "$_warp_aws_cfg"; sed -n {config_sed} < "$_warp_aws_cfg"; end; "#,
+            r#"if test -f "$_warp_aws_crd"; sed -n {credentials_sed} < "$_warp_aws_crd"; end; end | {normalize}"#,
+        ),
+        config_sed = CONFIG_SED,
+        credentials_sed = CREDENTIALS_SED,
+        normalize = NORMALIZE_AWK,
+    );
+
+    // PowerShell cannot rely on `sed`/`awk` being installed, so it does the parsing,
+    // trimming and de-duplication natively. `-LiteralPath` keeps paths containing `[` or
+    // `]` from being treated as wildcards, and `Get-Content` already strips the line
+    // terminator, so no explicit `\r` handling is needed.
+    const PWSH_COMMAND: &str = concat!(
+        r"$cfg = if ($env:AWS_CONFIG_FILE) { $env:AWS_CONFIG_FILE } else { Join-Path $HOME '.aws/config' }; ",
+        r"$crd = if ($env:AWS_SHARED_CREDENTIALS_FILE) { $env:AWS_SHARED_CREDENTIALS_FILE } else { Join-Path $HOME '.aws/credentials' }; ",
+        r"$seen = @{}; ",
+        r"if (Test-Path -LiteralPath $cfg) { Get-Content -LiteralPath $cfg | ForEach-Object { ",
+        r"$name = $null; ",
+        r"if ($_ -match '^\s*\[profile\s+(.+?)\s*\]\s*$') { $name = $Matches[1] } ",
+        r"elseif ($_ -match '^\s*\[\s*(default)\s*\]\s*$') { $name = $Matches[1] }; ",
+        r"if ($name -and -not $seen.ContainsKey($name)) { $seen[$name] = $true; $name } } }; ",
+        r"if (Test-Path -LiteralPath $crd) { Get-Content -LiteralPath $crd | ForEach-Object { ",
+        r"if ($_ -match '^\s*\[\s*([^]]+?)\s*\]\s*$') { ",
+        r"$name = $Matches[1]; ",
+        r"if (-not $seen.ContainsKey($name)) { $seen[$name] = $true; $name } } } }",
+    );
+
+    let command = ShellCommand::shell_specific([
+        (ShellType::PowerShell, PWSH_COMMAND.to_string()),
+        (ShellType::Bash, sh_command.clone()),
+        (ShellType::Zsh, sh_command),
+        (ShellType::Fish, fish_command),
+    ]);
+
+    // `sed`/`awk` are deliberately not declared as required executables: they are only
+    // needed by the POSIX and fish variants, and declaring them would disable the chip on
+    // Windows, where the PowerShell variant needs neither.
+    ShellCommandGenerator::new(command, None)
+}
+
 /// Generator function that shows the current svn "branch".
 /// Since svn uses directories for different branches and tags,
 /// we take the latest directory of the working copy as the branch/tag name.

@@ -330,6 +330,7 @@ if [[ -z $WARP_BOOTSTRAPPED ]]; then
         \"virtual_env\": \"\",
         \"conda_env\": \"\",
         \"node_version\": \"\",
+        \"aws_profile\": \"\",
         \"session_id\": $WARP_SESSION_ID,
         \"is_after_in_band_command\": true
         }}"
@@ -383,6 +384,7 @@ if [[ -z $WARP_BOOTSTRAPPED ]]; then
       local escaped_git_head=""
       local escaped_git_branch=""
       local escaped_kube_config=""
+      local escaped_aws_profile=""
 
       # Only fill these fields once we've finished bootstrapping, as the
       # blocks created during the bootstrap process don't have visible
@@ -456,6 +458,14 @@ if [[ -z $WARP_BOOTSTRAPPED ]]; then
           escaped_kube_config=$(warp_escape_json $KUBECONFIG)
         fi
 
+        # The AWS profile this shell has selected. AWS_PROFILE is the variable the SDKs
+        # and CLI read; AWS_DEFAULT_PROFILE is the AWS CLI's legacy spelling, honored for
+        # backwards compatibility.
+        local aws_profile="${AWS_PROFILE:-${AWS_DEFAULT_PROFILE:-}}"
+        if [[ -n $aws_profile ]]; then
+          escaped_aws_profile=$(warp_escape_json "$aws_profile")
+        fi
+
         # Note: We explicitly do _not_ use command -p here, as `git` is a command that can be
         # installed in non-standard locations and so is not always available on the shell's
         # default PATH. Instead, we rely on the active PATH, as if the user doesn't have git
@@ -495,6 +505,7 @@ if [[ -z $WARP_BOOTSTRAPPED ]]; then
       \"conda_env\": \"$escaped_conda_env\",
       \"node_version\": \"$escaped_node_version\",
       \"kube_config\": \"$escaped_kube_config\",
+      \"aws_profile\": \"$escaped_aws_profile\",
       \"session_id\": $WARP_SESSION_ID
       }}"
       warp_send_json_message "$escaped_json"

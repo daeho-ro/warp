@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use futures::{FutureExt as _, pin_mut};
 use itertools::Itertools;
+use smol_str::SmolStr;
 use warp_completer::completer::CommandExitStatus;
 use warp_core::r#async::debounce;
 use warp_core::user_preferences::GetUserPreferences;
@@ -102,7 +103,9 @@ impl Drop for ChipState {
 }
 
 impl ChipState {
-    fn new(kind: &ContextChipKind) -> Self {
+    /// Creates the state for `kind`, seeding its visibility from the command currently in the
+    /// input so that command-gated chips are not hidden until the user's next keystroke.
+    fn new(kind: &ContextChipKind, command: &str, aliases: &HashMap<SmolStr, String>) -> Self {
         Self {
             last_computed_value: None,
             last_on_click_values: None,
@@ -113,7 +116,7 @@ impl ChipState {
             refresh_handle: None,
             generator_handle: None,
             on_click_generator_handle: None,
-            should_render: kind.should_render("", &Default::default()),
+            should_render: kind.should_render(command, aliases),
             invalidating_command_count: 0,
         }
     }
@@ -153,6 +156,11 @@ pub struct CurrentPrompt {
     separator: WarpPromptSeparator,
 
     latest_context: Option<PromptContext>,
+    /// The text currently in the input editor, used to decide whether command-gated chips
+    /// (`AwsProfile`, `KubernetesContext`) should render. Kept here — and not only pushed
+    /// into `states` on each edit — so that chip states created after the user has already
+    /// typed a matching command start out visible.
+    latest_input_text: String,
     sessions: ModelHandle<Sessions>,
     prompt_chip_logger: PromptChipLogger,
     update_tx: async_channel::Sender<()>,
@@ -229,6 +237,7 @@ impl CurrentPrompt {
             renderable_chips: Default::default(),
             sessions,
             latest_context: None,
+            latest_input_text: String::new(),
             prompt_chip_logger: PromptChipLogger::default(),
             update_tx,
             same_line_prompt_enabled: prompt.as_ref(ctx).same_line_prompt_enabled(),
@@ -274,6 +283,7 @@ impl CurrentPrompt {
                     for (kind, state) in me.states.iter_mut() {
                         state.should_render = kind.should_render(&buffer_text, session.aliases());
                     }
+                    me.latest_input_text = buffer_text;
                     ctx.notify();
                 }
             }
@@ -438,6 +448,9 @@ impl CurrentPrompt {
                 }
                 ChipFingerprintInput::NodeVersion => {
                     context.current_environment.node_version().hash(&mut hasher);
+                }
+                ChipFingerprintInput::AwsProfile => {
+                    context.current_environment.aws_profile().hash(&mut hasher);
                 }
                 ChipFingerprintInput::SessionUser => {
                     context.active_session.map(Session::user).hash(&mut hasher);
@@ -965,6 +978,18 @@ impl CurrentPrompt {
             return;
         }
 
+        // `states` is rebuilt from scratch whenever the prompt configuration changes, so a
+        // chip added while the user already has a matching command typed would otherwise stay
+        // hidden until their next keystroke. Seed new states from the current input instead.
+        let current_input = self.latest_input_text.clone();
+        let aliases = self
+            .latest_context
+            .as_ref()
+            .and_then(|context| context.active_block_metadata.session_id())
+            .and_then(|session_id| self.sessions.as_ref(ctx).get(session_id))
+            .map(|session| session.aliases().clone())
+            .unwrap_or_default();
+
         chips.iter().for_each(|chip_kind| {
             let Some(chip) = chip_kind.to_chip() else {
                 report_error!("Undefined chip", extra: { "chip_kind" => ?chip_kind });
@@ -972,7 +997,7 @@ impl CurrentPrompt {
             };
             // Add states of new chips
             if !self.states.contains_key(chip_kind) {
-                let state = ChipState::new(chip_kind);
+                let state = ChipState::new(chip_kind, &current_input, &aliases);
                 self.states.insert(chip_kind.clone(), state);
             }
             if self.is_updated_externally(chip_kind) {

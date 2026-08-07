@@ -4,6 +4,7 @@ use crate::context_chips::context_chip::GeneratorContext;
 use crate::terminal::model::block::BlockMetadata;
 use crate::terminal::model::session::command_executor::testing::TestCommandExecutor;
 use crate::terminal::model::session::{BootstrapSessionType, Session, SessionInfo};
+use crate::terminal::shell::ShellType;
 
 #[test]
 fn test_working_directory() {
@@ -131,5 +132,101 @@ fn test_node_version() {
             .as_ref()
             .and_then(|v| v.as_text()),
         Some("v18.0.0")
+    );
+}
+
+#[test]
+fn test_aws_profile_falls_back_to_default() {
+    use crate::context_chips::context_chip::Environment;
+
+    let session = Session::test();
+    let block_metadata = BlockMetadata::new(Some(session.id()), None);
+
+    // With neither AWS_PROFILE nor AWS_DEFAULT_PROFILE set, the shell reports nothing and the
+    // chip shows `default` — the profile the AWS SDKs actually use in that state.
+    let no_profile = Environment::default();
+    assert_eq!(
+        super::aws_profile(&GeneratorContext {
+            active_block_metadata: &block_metadata,
+            active_session: Some(&session),
+            current_environment: &no_profile,
+        })
+        .as_ref()
+        .and_then(|v| v.as_text()),
+        Some("default")
+    );
+
+    let with_profile = Environment::default().with_aws_profile("prod");
+    assert_eq!(
+        super::aws_profile(&GeneratorContext {
+            active_block_metadata: &block_metadata,
+            active_session: Some(&session),
+            current_environment: &with_profile,
+        })
+        .as_ref()
+        .and_then(|v| v.as_text()),
+        Some("prod")
+    );
+}
+
+#[test]
+fn test_aws_profiles_list_is_defined_for_every_shell_and_stays_on_one_line() {
+    let generator = super::aws_profiles_list();
+
+    for shell in [
+        ShellType::Bash,
+        ShellType::Zsh,
+        ShellType::Fish,
+        ShellType::PowerShell,
+    ] {
+        let command = generator
+            .command()
+            .for_shell(shell)
+            .unwrap_or_else(|| panic!("aws_profiles_list should support {shell:?}"));
+
+        // In-band generator commands are written to the pty as a single single-quoted
+        // argument to `warp_run_generator_command`, so an embedded newline would reach the
+        // shell as a keypress in the middle of the command.
+        assert!(
+            !command.contains('\n'),
+            "the {shell:?} profile-list command must stay on one line, got: {command}"
+        );
+    }
+}
+
+#[test]
+fn test_aws_profiles_list_reads_config_files_through_stdin() {
+    let generator = super::aws_profiles_list();
+
+    for shell in [ShellType::Bash, ShellType::Zsh, ShellType::Fish] {
+        let command = generator.command().for_shell(shell).expect("command");
+
+        // `sed 'script' -- "$path"` is not a portable guard against a path beginning with
+        // `-`: BSD sed (macOS) stops option parsing at the positional script, so it treats
+        // the `--` as a file operand and fails with "sed: --: No such file or directory".
+        // Redirecting from the file never treats the path as an operand at all.
+        assert!(
+            !command.contains(" -- "),
+            "the {shell:?} command must not rely on sed's `--`, got: {command}"
+        );
+        assert_eq!(
+            command.matches(" < ").count(),
+            2,
+            "the {shell:?} command should read both AWS config files via stdin, got: {command}"
+        );
+    }
+
+    // PowerShell parses the files itself, since `sed`/`awk` are not available on Windows.
+    let pwsh = generator
+        .command()
+        .for_shell(ShellType::PowerShell)
+        .expect("command");
+    assert!(
+        !pwsh.contains("sed"),
+        "PowerShell must not shell out to sed"
+    );
+    assert!(
+        pwsh.contains("-LiteralPath"),
+        "PowerShell should use -LiteralPath so `[`/`]` in paths are not treated as wildcards"
     );
 }

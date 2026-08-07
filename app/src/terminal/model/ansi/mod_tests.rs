@@ -624,6 +624,7 @@ fn parse_dcs_precmd_classifies_payload_with_completion_metadata() {
                     conda_env: Some("numpy".to_string()),
                     node_version: None,
                     kube_config: None,
+                    aws_profile: None,
                     session_id: Some(167303092612201),
                     ps1_is_encoded: None,
                     is_after_in_band_command: false,
@@ -654,6 +655,48 @@ fn pending_precmd_classifies_payload_with_completion_metadata() {
             );
             assert_eq!(value.prompt_metadata.session_id, Some(167303092612201));
         }
+        _ => panic!("incorrect dcs value"),
+    }
+}
+
+#[test]
+fn parse_dcs_precmd_reads_aws_profile_from_json_payload() {
+    for (emitted, expected) in [(r#""prod""#, Some("prod")), (r#""""#, None)] {
+        let bytes = hex_encoded_dcs_string(&format!(
+            r#"{{
+                "hook": "Precmd",
+                "value": {{
+                    "pwd": "/Users",
+                    "aws_profile": {emitted},
+                    "session_id": 167303092612201
+                }}
+            }}"#,
+        ));
+        let (_, handler) = parse_bytes(&bytes);
+
+        match handler.d_proto_hooks.first().unwrap() {
+            DProtoHook::Precmd {
+                value: PrecmdHookValue::PromptOnly(value),
+            } => assert_eq!(value.aws_profile.as_deref(), expected),
+            _ => panic!("incorrect dcs value"),
+        }
+    }
+}
+
+/// The key-value hook path is what `bash` uses under MSYS2, where the JSON payload is
+/// not emitted. Without an `aws_profile` arm in `populate_field` the value is dropped
+/// with an "unknown field" warning and the chip silently falls back to `default`.
+#[test]
+fn pending_precmd_reads_aws_profile_from_key_value_pairs() {
+    let mut hook = PendingHook::create("Precmd").unwrap();
+    hook.update("exit_code".to_owned(), "0".to_owned());
+    hook.update("next_block_id".to_owned(), "block_id".to_owned());
+    hook.update("aws_profile".to_owned(), "prod".to_owned());
+
+    match hook.finish().unwrap() {
+        DProtoHook::Precmd {
+            value: PrecmdHookValue::WithCompletionMetadata(value),
+        } => assert_eq!(value.prompt_metadata.aws_profile.as_deref(), Some("prod")),
         _ => panic!("incorrect dcs value"),
     }
 }

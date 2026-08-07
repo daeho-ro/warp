@@ -953,6 +953,15 @@ fn render_prompt_chip_shell_command(
             format!("nvm use {}", shell_quote_arg(version, shell_type))
         }
         PromptChipShellCommand::NvmInstallLatestNode => "nvm install node".to_string(),
+        PromptChipShellCommand::SetAwsProfile { profile_name } => {
+            let quoted = shell_quote_arg(profile_name, shell_type);
+            match shell_type {
+                // Fish has no `export`; `set -gx` is its global-and-exported assignment.
+                ShellType::Fish => format!("set -gx AWS_PROFILE {quoted}"),
+                ShellType::PowerShell => format!("$env:AWS_PROFILE = {quoted}"),
+                ShellType::Bash | ShellType::Zsh => format!("export AWS_PROFILE={quoted}"),
+            }
+        }
         PromptChipShellCommand::Echo { message } => {
             format!("echo {}", shell_quote_arg(message, shell_type))
         }

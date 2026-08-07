@@ -296,6 +296,7 @@ function warp_precmd --on-event fish_prompt --on-event fish_posterror
         \"virtual_env\": \"\",
         \"conda_env\": \"\",
         \"node_version\": \"\",
+        \"aws_profile\": \"\",
         \"session_id\": $WARP_SESSION_ID,
         \"is_after_in_band_command\": true
         }}"
@@ -337,6 +338,7 @@ function warp_precmd --on-event fish_prompt --on-event fish_posterror
     set -l escaped_node_version ""
     set -l escaped_git_head ""
     set -l escaped_git_branch ""
+    set -l escaped_aws_profile ""
 
     # Only fill these fields once we've finished bootstrapping, as the
     # blocks created during the bootstrap process don't have visible
@@ -425,6 +427,20 @@ function warp_precmd --on-event fish_prompt --on-event fish_posterror
       end
       set escaped_git_head (warp_escape_json "$git_head")
       set escaped_git_branch (warp_escape_json "$git_branch")
+
+      # The AWS profile this shell has selected. AWS_PROFILE is the variable the SDKs and
+      # CLI read; AWS_DEFAULT_PROFILE is the AWS CLI's legacy spelling, honored for
+      # backwards compatibility. fish has no `${VAR:-fallback}` expansion, so the
+      # precedence is spelled out.
+      set -l aws_profile ""
+      if set -q AWS_PROFILE; and test -n "$AWS_PROFILE"
+          set aws_profile $AWS_PROFILE
+      else if set -q AWS_DEFAULT_PROFILE; and test -n "$AWS_DEFAULT_PROFILE"
+          set aws_profile $AWS_DEFAULT_PROFILE
+      end
+      if test -n "$aws_profile"
+          set escaped_aws_profile (warp_escape_json "$aws_profile")
+      end
     end
 
     warp_update_prompt_vars
@@ -453,6 +469,7 @@ function warp_precmd --on-event fish_prompt --on-event fish_posterror
       \"virtual_env\": \"$escaped_virtual_env\",
       \"conda_env\": \"$escaped_conda_env\",
       \"node_version\": \"$escaped_node_version\",
+      \"aws_profile\": \"$escaped_aws_profile\",
       \"session_id\": $WARP_SESSION_ID
       }}"
     else
@@ -468,6 +485,7 @@ function warp_precmd --on-event fish_prompt --on-event fish_posterror
       \"virtual_env\": \"$escaped_virtual_env\",
       \"conda_env\": \"$escaped_conda_env\",
       \"node_version\": \"$escaped_node_version\",
+      \"aws_profile\": \"$escaped_aws_profile\",
       \"session_id\": $WARP_SESSION_ID
       }}"
     end

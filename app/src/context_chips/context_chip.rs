@@ -209,6 +209,7 @@ pub enum ChipFingerprintInput {
     PythonVirtualenv,
     CondaEnvironment,
     NodeVersion,
+    AwsProfile,
     SessionUser,
     SessionHostname,
     ExternalCommandsState,
@@ -341,6 +342,8 @@ pub struct Environment {
     conda_environment: Option<String>,
     /// The Node.js version.
     node_version: Option<String>,
+    /// A label for the AWS credentials the shell is using, as reported by its precmd hook.
+    aws_profile: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -404,6 +407,32 @@ impl ContextChip {
                 from_context_fn: generator,
             },
             on_click_generator: None,
+            icon_path: None,
+            refresh_config,
+            runtime_policy,
+            allow_empty_value: false,
+        }
+    }
+
+    /// Like [`Self::builtin_with_runtime_policy`], but also attaches a shell command generator
+    /// that produces the chip's selectable list for its on-click menu.
+    ///
+    /// This is for chips whose displayed value comes from the prompt context (so it tracks the
+    /// user's interactive shell without spawning a command) while the menu contents still have
+    /// to be discovered by running a command in the session.
+    pub fn context_aware_with_shell_on_click(
+        title: impl Into<String>,
+        generator: fn(&GeneratorContext) -> Option<ChipValue>,
+        on_click_generator: ShellCommandGenerator,
+        refresh_config: RefreshConfig,
+        runtime_policy: ChipRuntimePolicy,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            generator: PromptGenerator::Contextual {
+                from_context_fn: generator,
+            },
+            on_click_generator: Some(PromptGenerator::ShellCommand(on_click_generator)),
             icon_path: None,
             refresh_config,
             runtime_policy,
@@ -498,6 +527,12 @@ impl ContextChip {
 
 impl Environment {
     /// Create a new environment with the given values.
+    ///
+    /// This is a test-only helper that takes only the historically-tracked fields, which is
+    /// why it does not inherit an AWS profile. Production code builds environments with
+    /// [`Self::from_block`], which populates every field from a [`Block`]. When adding a new
+    /// field, default it to `None` here and populate it in `from_block` rather than growing
+    /// this signature.
     pub fn new(
         python_virtualenv: Option<String>,
         conda_environment: Option<String>,
@@ -508,6 +543,7 @@ impl Environment {
             python_virtualenv,
             conda_environment,
             node_version,
+            aws_profile: None,
         }
     }
 
@@ -518,6 +554,7 @@ impl Environment {
             python_virtualenv: block.virtual_env_short_name(),
             conda_environment: block.conda_env().cloned(),
             node_version: block.node_version().cloned(),
+            aws_profile: block.aws_profile().cloned(),
         }
     }
 
@@ -535,5 +572,17 @@ impl Environment {
 
     pub fn node_version(&self) -> Option<&String> {
         self.node_version.as_ref()
+    }
+
+    pub fn aws_profile(&self) -> Option<&String> {
+        self.aws_profile.as_ref()
+    }
+
+    /// Test-only builder for the AWS profile, so tests can exercise the chip without building
+    /// a whole [`Block`] — and without widening [`Self::new`].
+    #[cfg(test)]
+    pub fn with_aws_profile(mut self, aws_profile: impl Into<String>) -> Self {
+        self.aws_profile = Some(aws_profile.into());
+        self
     }
 }

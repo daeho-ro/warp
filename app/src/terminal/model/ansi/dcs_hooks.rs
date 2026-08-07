@@ -450,6 +450,7 @@ impl RawPrecmdValue {
             "virtual_env" => self.prompt_metadata.virtual_env = map_empty_to_none(value),
             "conda_env" => self.prompt_metadata.conda_env = map_empty_to_none(value),
             "kube_config" => self.prompt_metadata.kube_config = map_empty_to_none(value),
+            "aws_profile" => self.prompt_metadata.aws_profile = map_empty_to_none(value),
             "session_id" => self.prompt_metadata.session_id = value.parse::<u64>().ok(),
             "exit_code" => {
                 self.exit_code = RawPrecmdField::Present(value.parse::<i32>().ok().map(Into::into));
@@ -542,6 +543,14 @@ pub struct PromptMetadata {
     #[serde(deserialize_with = "empty_string_is_none", default)]
     pub kube_config: Option<String>,
 
+    /// The AWS profile the shell has selected, as reported by its precmd hook.
+    ///
+    /// Resolved as `AWS_PROFILE` > `AWS_DEFAULT_PROFILE` — the variable the AWS SDKs read,
+    /// then the AWS CLI's legacy spelling. Empty (deserialized to `None`) when neither is
+    /// set, which the AWS Profile chip renders as `default`.
+    #[serde(deserialize_with = "empty_string_is_none", default)]
+    pub aws_profile: Option<String>,
+
     pub session_id: HookSessionId,
 
     /// Whether this prompt metadata was emitted after the completion of an in-band command.
@@ -575,6 +584,7 @@ impl Default for PromptMetadata {
             conda_env: Default::default(),
             node_version: Default::default(),
             kube_config: Default::default(),
+            aws_profile: Default::default(),
             session_id: Default::default(),
             is_after_in_band_command: Default::default(),
         }
